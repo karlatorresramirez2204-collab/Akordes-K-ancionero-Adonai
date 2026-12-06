@@ -1734,6 +1734,15 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   const editorOverlayRef = useRef(null);
   const editorSelectionRef = useRef({ start: 0, end: 0 });
   const richEditorRef = useRef(null);
+    useEffect(() => {
+    if (richEditorRef.current) {
+      const targetHtml = formattedHtml || createEditorHtml(rawText, chordColor);
+      if (richEditorRef.current.innerHTML !== targetHtml) {
+        richEditorRef.current.innerHTML = targetHtml;
+      }
+    }
+  }, [formattedHtml, editorTab]);
+
 
   const resetTextHistory = (value) => { setTextHistory([value]); setTextHistoryIndex(0); };
   const updateEditorText = (value) => {
@@ -1760,19 +1769,19 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
     richEditorRef.current?.focus();
     if (color === 'clear') document.execCommand('removeFormat');
     else document.execCommand('foreColor', false, colorValue);
-    if (richEditorRef.current) {
-      const html = sanitizeRichEditorHtml(richEditorRef.current.innerHTML);
-      setFormattedHtml(html);
-      updateEditorText(plainTextFromRichEditorHtml(html));
+       if (richEditorRef.current) {
+      setFormattedHtml(richEditorRef.current.innerHTML);
+      updateEditorText(richEditorRef.current.innerText);
     }
     setChordColor(color);
     setShowChordColors(true);
   };
   const handleRichEditorInput = (event) => {
-    const html = sanitizeRichEditorHtml(event.currentTarget.innerHTML);
+    const html = event.currentTarget.innerHTML;
     setFormattedHtml(html);
-    updateEditorText(plainTextFromRichEditorHtml(html));
+    updateEditorText(event.currentTarget.innerText);
   };
+
   const changeEditorInstrument = (nextInstrument) => {
     const committed = commitCurrentVersion();
     const nextVersion = committed.find(version => version.id === selectedVersionId) || committed[0];
@@ -1782,7 +1791,7 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   };
   const undoEditorText = () => { if (textHistoryIndex <= 0) return; const nextIndex = textHistoryIndex - 1; const value = textHistory[nextIndex]; setTextHistoryIndex(nextIndex); setRawText(value); setInstrumentTexts(previous => ({ ...previous, [editorInstrument]: value })); };
   const redoEditorText = () => { if (textHistoryIndex >= textHistory.length - 1) return; const nextIndex = textHistoryIndex + 1; const value = textHistory[nextIndex]; setTextHistoryIndex(nextIndex); setRawText(value); setInstrumentTexts(previous => ({ ...previous, [editorInstrument]: value })); };
-  const commitCurrentVersion = (nextVersions = versions) => nextVersions.map(version => version.id === selectedVersionId ? { ...version, title: versionTitle.trim() || 'Original', key: normalizeToneInput(key) || 'C', rawText: editorInstrument === 'guitarra' ? rawText : (instrumentTexts.guitarra || version.rawText || rawText), voiceNotes, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, [editorInstrument]: rawText }, rawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml: sanitizeRichEditorHtml(formattedHtml) } : version);
+  const commitCurrentVersion = (nextVersions = versions) => nextVersions.map(version => version.id === selectedVersionId ? { ...version, title: versionTitle.trim() || 'Original', key: normalizeToneInput(key) || 'C', rawText: editorInstrument === 'guitarra' ? rawText : (instrumentTexts.guitarra || version.rawText || rawText), voiceNotes, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, [editorInstrument]: rawText }, rawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml: formattedHtml } : version);
   const selectVersion = (versionId) => {
     const committed = commitCurrentVersion();
     const next = committed.find(version => version.id === versionId) || committed[0];
@@ -1901,7 +1910,8 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
                 </div>
               </div>
               <p className={`text-[11px] mb-1.5 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>Pega con el botón derecho o Ctrl+V: se toma el texto plano del PDF/Word y se conservan sus espacios y saltos de línea. Si el PDF ya perdió la posición de los acordes al copiar, ningún navegador puede reconstruirla automáticamente; en ese caso usa el PDF con selección de texto o corrige aquí con Courier.</p>
-              <div ref={richEditorRef} contentEditable suppressContentEditableWarning spellCheck="false" onFocus={() => setIsEditorFocused(true)} onBlur={() => setIsEditorFocused(false)} onInput={handleRichEditorInput} onPaste={(event) => { event.preventDefault(); const text = event.clipboardData?.getData('text/plain') || ''; document.execCommand('insertText', false, sanitizeLyricsText(text)); }} dangerouslySetInnerHTML={{ __html: formattedHtml || createEditorHtml(rawText, chordColor) }} className={`flex-1 w-full min-h-[45dvh] overflow-y-auto border rounded-xl p-3 sm:p-4 focus:outline-none focus:ring-2 focus:ring-amber-500 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-zinc-900/90 border-zinc-800 text-zinc-100'}`} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt`, lineHeight: 1.625, tabSize: 4 }} />
+              <div ref={richEditorRef} contentEditable suppressContentEditableWarning spellCheck="false" onFocus={() => setIsEditorFocused(true)} onBlur={() => setIsEditorFocused(false)} onInput={handleRichEditorInput} onPaste={(event) => { event.preventDefault(); const text = event.clipboardData?.getData('text/plain') || ''; document.execCommand('insertText', false, sanitizeLyricsText(text)); }}  className={`flex-1 w-full min-h-[45dvh] overflow-y-auto border rounded-xl p-3 sm:p-4 focus:outline-none focus:ring-2 focus:ring-amber-500 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-zinc-900/90 border-zinc-800 text-zinc-100'}`} style={{color: isLight ? '#0f172a' : '#f4f4f5', 
+ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt`, lineHeight: 1.625, tabSize: 4 }} />
             </div>
           )}
           {editorTab === 'preview' && (
