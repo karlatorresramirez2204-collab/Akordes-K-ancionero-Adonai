@@ -4,6 +4,6 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  base: '/Akordes-K-ancionero-Adonai/',
+base: './',
   build: { target: 'es2020' }
 });
