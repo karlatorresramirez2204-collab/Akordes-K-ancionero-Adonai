@@ -228,8 +228,8 @@ function normalizeSongRecord(song) {
   const sourceVersions = Array.isArray(song.versions) && song.versions.length ? song.versions : [{ id: 'version-original', title: 'Original', key: song.key || 'C', rawText: song.rawText || '', voiceNotes: song.voiceNotes || '' }];
   const versions = sourceVersions.filter(Boolean).map((version, index) => ({
     id: String(version.id || (index === 0 ? 'version-original' : createVersionId())),
-    title: String(version.title || version.keyName || (index === 0 ? 'Original' : `Versión ${index + 1}`)),
-    key: String(version.key || song.key || 'C').trim().toUpperCase(),
+    title: String(version.title || version.keyName || (version.originalTono ? version.key : '') || (index === 0 ? 'Original' : `Versión ${index + 1}`)),
+    key: String(version.originalTono || version.tono || version.keyTone || (version.key && !/^(original|versión|version|ebenezer|msm)$/i.test(String(version.key).trim()) ? version.key : '') || song.key || 'C').trim().toUpperCase(),
     rawText: sanitizeLyricsText(version.rawText ?? version.content ?? song.rawText ?? ''),
     voiceNotes: String(version.voiceNotes ?? song.voiceNotes ?? ''),
     instrumentTexts: normalizeInstrumentTexts(version.instrumentTexts, sanitizeLyricsText(version.rawText ?? version.content ?? song.rawText ?? ''))
@@ -279,6 +279,43 @@ function normalizeImportedSetlists(backup, songs) {
     legacySetlists.push({ id: `imported-active-setlist-${Date.now()}`, date: new Date().toISOString().slice(0, 10), title: 'Setlist importado', director: '', notes: 'Importado desde el respaldo anterior', alabanza: backup.activeSetlist.map(item => ({ songId: item.songId, versionId: item.versionId, tone: item.tonoAsignado || item.tone || '', notes: '' })), adoracion: [] });
   }
   return normalizeSetlistList(legacySetlists, songs);
+}
+
+function createCompatibleBackup(songs, setlists, events, playlistIds, theme, activeSetlist) {
+  const legacySongs = songs.map(song => {
+    const normalized = normalizeSongRecord(song);
+    return {
+      ...normalized,
+      versions: normalized.versions.map(version => ({
+        id: version.id,
+        key: version.title || 'Original',
+        originalTono: version.key,
+        content: version.rawText,
+        rawText: version.rawText,
+        voiceNotes: version.voiceNotes,
+        instrumentTexts: version.instrumentTexts
+      }))
+    };
+  });
+  const legacySetlists = Object.fromEntries(setlists.map(setlist => [
+    setlist.title || `Setlist ${setlist.id}`,
+    [...(setlist.alabanza || []), ...(setlist.adoracion || [])].map(item => ({
+      songId: item.songId,
+      tonoAsignado: item.tone || '',
+      versionId: item.versionId || '',
+      notes: item.notes || ''
+    }))
+  ]));
+  const activeItems = activeSetlist ? [...(activeSetlist.alabanza || []), ...(activeSetlist.adoracion || [])].map(item => ({ songId: item.songId, tonoAsignado: item.tone || '', versionId: item.versionId || '', notes: item.notes || '' })) : [];
+  return {
+    tipo: 'respaldo-cancionero',
+    fecha: new Date().toISOString(),
+    songs: legacySongs,
+    setlists: legacySetlists,
+    activeSetlist: activeItems,
+    tutorData: readLocalStorage('kancionero_tutor', INITIAL_TUTOR),
+    kancionero: { format: 'kancionero-adonai-backup', version: 3, exportedAt: new Date().toISOString(), songs, setlists, events, playlistIds, theme }
+  };
 }
 
 function getSetlistSongIds(setlist) {
@@ -434,12 +471,19 @@ function plainTextFromClipboard(event) {
 }
 
 const EDITOR_CHORD_PATTERN = /([A-G][#b]?(?:m|maj|min|dim|aug|sus|add|[0-9])*(?:\/[A-G][#b]?)?)/g;
+const EDITOR_CHORD_COLORS = [
+  { id: 'red', label: 'Rojo', className: 'text-red-600' },
+  { id: 'yellow', label: 'Amarillo', className: 'text-yellow-600' },
+  { id: 'orange', label: 'Naranja', className: 'text-orange-600' },
+  { id: 'pink', label: 'Rosa', className: 'text-pink-600' }
+];
 
-function renderEditorLine(line, lineIndex, showChordColors) {
+function renderEditorLine(line, lineIndex, showChordColors, chordColor = 'red') {
   if (!showChordColors || !isChordLine(line)) return line;
+  const colorClass = EDITOR_CHORD_COLORS.find(color => color.id === chordColor)?.className || 'text-red-600';
   return line.split(EDITOR_CHORD_PATTERN).map((part, index) => {
     const isChord = index % 2 === 1 && part;
-    return isChord ? <span key={`${lineIndex}-${index}`} className="text-red-600 font-extrabold">{part}</span> : <React.Fragment key={`${lineIndex}-${index}`}>{part}</React.Fragment>;
+    return isChord ? <span key={`${lineIndex}-${index}`} className={colorClass}>{part}</span> : <React.Fragment key={`${lineIndex}-${index}`}>{part}</React.Fragment>;
   });
 }
 
@@ -653,7 +697,7 @@ export default function App() {
   };
 
   const exportBackup = () => {
-    const backup = { format: 'kancionero-adonai-backup', version: 2, exportedAt: new Date().toISOString(), songs, setlists, events, playlistIds, theme };
+    const backup = createCompatibleBackup(songs, setlists, events, playlistIds, theme, activeSetlist);
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
@@ -668,16 +712,17 @@ export default function App() {
     reader.onload = () => {
       try {
         const backup = JSON.parse(String(reader.result || '{}'));
-        if (!Array.isArray(backup.songs)) throw new Error('El archivo no contiene canciones reconocibles.');
+        const source = backup.kancionero && Array.isArray(backup.kancionero.songs) ? backup.kancionero : backup;
+        if (!Array.isArray(source.songs)) throw new Error('El archivo no contiene canciones reconocibles.');
         if (!window.confirm('Esto reemplazará canciones, setlists, agenda y playlist locales. ¿Continuar?')) return;
-        const importedSongs = normalizeSongList(backup.songs);
-        const importedSetlists = normalizeImportedSetlists(backup, importedSongs);
+        const importedSongs = normalizeSongList(source.songs);
+        const importedSetlists = normalizeImportedSetlists(source, importedSongs);
         setSongs(importedSongs);
         setSetlists(importedSetlists);
-        setEvents(Array.isArray(backup.events) ? backup.events : []);
-        if (Array.isArray(backup.playlistIds)) setPlaylistIds(backup.playlistIds.map(String));
+        setEvents(Array.isArray(source.events) ? source.events : []);
+        if (Array.isArray(source.playlistIds)) setPlaylistIds(source.playlistIds.map(String));
         else setPlaylistIds(importedSongs.map(song => song.id));
-        if (backup.theme === 'light' || backup.theme === 'dark') setTheme(backup.theme);
+        if (source.theme === 'light' || source.theme === 'dark') setTheme(source.theme);
         setActiveSetlistId(importedSetlists[0]?.id || null);
       } catch (error) {
         window.alert(error instanceof Error ? error.message : 'No se pudo importar el respaldo.');
@@ -956,9 +1001,13 @@ function SongLibraryTab({ songs, setSongs, onListenSong, onEditSong, onNewSong, 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSongId, setSelectedSongId] = useState(songs[0]?.id || null);
   const [showChordsInPreview, setShowChordsInPreview] = useState(true);
+  const [libraryMode, setLibraryMode] = useState('all');
 
-  const filteredSongs = songs.filter(s => s.title.toLowerCase().includes(searchTerm.toLowerCase()) || (s.artist || '').toLowerCase().includes(searchTerm.toLowerCase()) || (s.rawText || '').toLowerCase().includes(searchTerm.toLowerCase()));
-  const selectedSong = songs.find(s => s.id === selectedSongId) || filteredSongs[0] || null;
+  const hasLyrics = (song) => Boolean((song.rawText || '').trim());
+  const hasMusic = (song) => Boolean(song.hasAudioFile || (song.link || '').trim());
+  const matchesMode = (song) => libraryMode === 'lyrics' ? hasLyrics(song) : libraryMode === 'music' ? hasMusic(song) : true;
+  const filteredSongs = songs.filter(s => matchesMode(s) && (s.title.toLowerCase().includes(searchTerm.toLowerCase()) || (s.artist || '').toLowerCase().includes(searchTerm.toLowerCase()) || (s.rawText || '').toLowerCase().includes(searchTerm.toLowerCase())));
+  const selectedSong = filteredSongs.find(s => s.id === selectedSongId) || filteredSongs[0] || null;
   const handleDeleteSong = (id) => { setSongs(songs.filter(s => s.id !== id)); deleteSongAudioFile(id).catch(() => {}); };
 
   return (
@@ -968,7 +1017,14 @@ function SongLibraryTab({ songs, setSongs, onListenSong, onEditSong, onNewSong, 
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
           <input type="text" placeholder="Buscar alabanza..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className={`w-full border rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 ${isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-zinc-950 border-zinc-800 text-white'}`} />
         </div>
-        <button onClick={onNewSong} className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold px-4 py-2 rounded-xl text-xs sm:text-sm flex items-center gap-1.5 shadow"><Plus className="w-4 h-4" /> Nueva / Importar Docs</button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <select aria-label="Contenido de biblioteca" value={libraryMode} onChange={(e) => setLibraryMode(e.target.value)} className={`border rounded-xl px-3 py-2 text-xs sm:text-sm font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-800 text-zinc-200'}`}>
+            <option value="all">Todo</option>
+            <option value="lyrics">Solo letra</option>
+            <option value="music">Solo música</option>
+          </select>
+          <button onClick={onNewSong} className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold px-4 py-2 rounded-xl text-xs sm:text-sm flex items-center gap-1.5 shadow"><Plus className="w-4 h-4" /> Nueva / Importar Docs</button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -979,7 +1035,7 @@ function SongLibraryTab({ songs, setSongs, onListenSong, onEditSong, onNewSong, 
               const isSelected = selectedSong?.id === song.id;
               return (
                 <div key={song.id} onClick={() => setSelectedSongId(song.id)} className={`p-3 rounded-xl border cursor-pointer transition flex items-center justify-between gap-2 ${isSelected ? 'bg-amber-500 text-zinc-950 border-amber-500 font-bold shadow' : isLight ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900' : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-800 text-zinc-100'}`}>
-                  <div className="min-w-0"><div className="text-sm font-bold truncate">{song.title}</div><div className="text-[11px] opacity-75 flex items-center gap-1.5 truncate"><span>{song.artist || 'Sin autor'}</span>{song.hasAudioFile && <span>• 🎵 MP3</span>}</div></div>
+                  <div className="min-w-0"><div className="text-sm font-bold truncate">{song.title}</div><div className="text-[11px] opacity-75 flex items-center gap-1.5 truncate"><span>{song.artist || 'Sin autor'}</span>{hasLyrics(song) && <span>• Letra</span>}{hasMusic(song) && <span>• 🎵 Música</span>}</div></div>
                   <span className={`font-mono text-xs font-extrabold px-2 py-0.5 rounded shrink-0 ${isSelected ? 'bg-zinc-950/20 text-zinc-950' : isLight ? 'bg-red-50 text-red-600' : 'bg-zinc-900 text-amber-400'}`}>{song.key}</span>
                 </div>
               );
@@ -1005,8 +1061,10 @@ function SongLibraryTab({ songs, setSongs, onListenSong, onEditSong, onNewSong, 
                 </button>
                 {selectedSong.link && (<a href={selectedSong.link} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-red-500 hover:underline flex items-center gap-1"><ExternalLink className="w-3.5 h-3.5" /> Ver Video</a>)}
               </div>
+              {libraryMode === 'music' && !hasMusic(selectedSong) && (<div className={`p-3 rounded-xl border text-xs ${isLight ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-amber-500/10 border-amber-500/30 text-amber-200'}`}>Esta alabanza no tiene MP3 ni enlace de música guardado.</div>)}
+              {libraryMode === 'lyrics' && !hasLyrics(selectedSong) && (<div className={`p-3 rounded-xl border text-xs ${isLight ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-amber-500/10 border-amber-500/30 text-amber-200'}`}>Esta alabanza todavía no tiene letra guardada.</div>)}
               {selectedSong.voiceNotes && (<div className={`p-3 rounded-xl border text-xs ${isLight ? 'bg-amber-50 border-amber-200 text-amber-950' : 'bg-amber-500/10 border-amber-500/30 text-amber-200'}`}><strong>Notas:</strong> {selectedSong.voiceNotes}</div>)}
-              <div className={`p-4 rounded-xl border max-h-[50dvh] overflow-y-auto space-y-1 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-zinc-950 border-zinc-800'}`}>
+              {libraryMode !== 'music' && <div className={`p-4 rounded-xl border max-h-[50dvh] overflow-y-auto space-y-1 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-zinc-950 border-zinc-800'}`}>
                 {(selectedSong.rawText || '').split('\n').map((line, idx) => {
                   const isChord = isChordLine(line);
                   const isHeader = line.trim().startsWith('[') && line.trim().endsWith(']');
@@ -1015,7 +1073,12 @@ function SongLibraryTab({ songs, setSongs, onListenSong, onEditSong, onNewSong, 
                   if (isChord) return (<div key={idx} className={`font-mono text-xs sm:text-sm font-bold whitespace-pre-wrap ${isLight ? 'text-red-600' : 'text-amber-400'}`}>{line}</div>);
                   return (<div key={idx} className={`font-mono text-sm sm:text-base font-medium whitespace-pre-wrap ${isLight ? 'text-slate-900' : 'text-white'}`}>{line}</div>);
                 })}
-              </div>
+              </div>}
+              {libraryMode === 'music' && <div className={`p-5 rounded-xl border text-center space-y-3 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-zinc-950 border-zinc-800'}`}>
+                <Headphones className="w-8 h-8 mx-auto text-amber-500" />
+                <p className={`text-sm font-bold ${isLight ? 'text-slate-800' : 'text-zinc-200'}`}>{hasMusic(selectedSong) ? 'Audio disponible para esta alabanza' : 'Sin audio disponible'}</p>
+                {hasMusic(selectedSong) && <button onClick={() => onListenSong(selectedSong.id)} className="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold px-4 py-2 rounded-xl text-sm inline-flex items-center gap-2"><Headphones className="w-4 h-4" /> Escuchar música</button>}
+              </div>}
             </>
           ) : (<div className="text-center py-12 text-xs text-zinc-500">Selecciona una alabanza o crea una nueva.</div>)}
         </div>
@@ -1595,6 +1658,7 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   const [removeExistingAudio, setRemoveExistingAudio] = useState(false);
   const [editorFontSize, setEditorFontSize] = useState(5);
   const [showChordColors, setShowChordColors] = useState(true);
+  const [chordColor, setChordColor] = useState('red');
   const previewUrlRef = useRef(null);
   const audioPickerRef = useRef(null);
   const editorOverlayRef = useRef(null);
@@ -1735,6 +1799,9 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
                   <span className={`w-5 text-center text-[11px] font-mono font-bold ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>{editorFontSize}</span>
                   <button type="button" onClick={() => setEditorFontSize(size => Math.min(32, size + 1))} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>A+</button>
                   <button type="button" onClick={() => setShowChordColors(value => !value)} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${showChordColors ? 'bg-red-100 border-red-300 text-red-700' : isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>🔴 Acordes</button>
+                  <div className="flex items-center gap-1" aria-label="Color de acordes">
+                    {EDITOR_CHORD_COLORS.map(color => <button key={color.id} type="button" title={color.label} aria-label={`Color ${color.label}`} onClick={() => { setChordColor(color.id); setShowChordColors(true); }} className={`w-5 h-5 rounded-full border-2 ${color.id === 'red' ? 'bg-red-600' : color.id === 'yellow' ? 'bg-yellow-400' : color.id === 'orange' ? 'bg-orange-500' : 'bg-pink-500'} ${chordColor === color.id ? 'border-slate-900 ring-2 ring-amber-400' : 'border-white'}`} />)}
+                  </div>
                   <select aria-label="Instrumento que se está editando" value={editorInstrument} onChange={(e) => changeEditorInstrument(e.target.value)} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>
                     {INSTRUMENT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
                   </select>
@@ -1744,10 +1811,10 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
               </div>
               <p className={`text-[11px] mb-1.5 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>Pega con el botón derecho o Ctrl+V: se toma el texto plano del PDF/Word y se conservan sus espacios y saltos de línea. Si el PDF ya perdió la posición de los acordes al copiar, ningún navegador puede reconstruirla automáticamente; en ese caso usa el PDF con selección de texto o corrige aquí con Courier.</p>
               <div className={`relative flex-1 min-h-[45dvh] border rounded-xl overflow-hidden focus-within:ring-2 focus-within:ring-amber-500 ${isLight ? 'bg-white border-slate-300' : 'bg-zinc-900/90 border-zinc-800'}`}>
-                <div ref={editorOverlayRef} aria-hidden="true" className={`absolute inset-0 z-0 overflow-hidden pointer-events-none p-3 sm:p-4 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'text-slate-900' : 'text-zinc-100'}`} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt` }}>
-                  {rawText ? rawText.split('\n').map((line, index) => <React.Fragment key={index}>{renderEditorLine(line, index, showChordColors)}{index < rawText.split('\n').length - 1 ? '\n' : ''}</React.Fragment>) : <span className={isLight ? 'text-slate-400' : 'text-zinc-500'}>{`[VERSO 1]\nG                        C\nTe amo Dios, Tu misericordia nunca falla...`}</span>}
+                <div ref={editorOverlayRef} aria-hidden="true" className={`absolute inset-0 z-0 overflow-y-scroll overflow-x-hidden pointer-events-none p-3 sm:p-4 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'text-slate-900' : 'text-zinc-100'}`} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt`, fontWeight: 400, letterSpacing: 'normal', wordSpacing: 'normal', lineHeight: 1.625, tabSize: 4, boxSizing: 'border-box' }}>
+                  {rawText ? rawText.split('\n').map((line, index) => <React.Fragment key={index}>{renderEditorLine(line, index, showChordColors, chordColor)}{index < rawText.split('\n').length - 1 ? '\n' : ''}</React.Fragment>) : <span className={isLight ? 'text-slate-400' : 'text-zinc-500'}>{`[VERSO 1]\nG                        C\nTe amo Dios, Tu misericordia nunca falla...`}</span>}
                 </div>
-                <textarea onScroll={(e) => { if (editorOverlayRef.current) editorOverlayRef.current.scrollTop = e.currentTarget.scrollTop; }} onPaste={handleLyricsPaste} placeholder="" value={rawText} onChange={(e) => updateEditorText(e.target.value)} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt` }} className={`relative z-10 block w-full h-full min-h-[45dvh] p-3 sm:p-4 bg-transparent focus:outline-none leading-relaxed resize-none ${isLight ? 'text-transparent caret-slate-900 selection:bg-amber-200/60' : 'text-transparent caret-white selection:bg-amber-500/40'}`} />
+                <textarea onScroll={(e) => { if (editorOverlayRef.current) { editorOverlayRef.current.scrollTop = e.currentTarget.scrollTop; editorOverlayRef.current.scrollLeft = e.currentTarget.scrollLeft; } }} onPaste={handleLyricsPaste} placeholder="" value={rawText} onChange={(e) => updateEditorText(e.target.value)} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt`, fontWeight: 400, letterSpacing: 'normal', wordSpacing: 'normal', lineHeight: 1.625, boxSizing: 'border-box', tabSize: 4 }} className={`relative z-10 block w-full h-full min-h-[45dvh] p-3 sm:p-4 bg-transparent focus:outline-none leading-relaxed resize-none ${isLight ? 'text-transparent caret-slate-900 selection:bg-amber-200/60' : 'text-transparent caret-white selection:bg-amber-500/40'}`} />
               </div>
             </div>
           )}
