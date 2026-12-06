@@ -1,4 +1,4 @@
-const CACHE_NAME = 'k-ancionero-adonai-v3';
+const CACHE_NAME = 'k-ancionero-adonai-v4';
 const BASE_URL = new URL('./', self.registration.scope);
 const APP_SHELL = [BASE_URL.href, new URL('./index.html', BASE_URL).href, new URL('./manifest.json', BASE_URL).href, new URL('./manifest.webmanifest', BASE_URL).href];
 

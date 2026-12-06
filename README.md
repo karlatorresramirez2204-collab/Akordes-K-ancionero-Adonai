@@ -4,7 +4,7 @@ Proyecto React + TypeScript con Vite. Conserva la biblioteca, setlists, modo esc
 
 En el modo escenario se puede elegir guitarra, teclado/piano, trompeta, bajo o batería, cambiar el tono de visualización y editar el texto de cada instrumento. El editor incluye deshacer y rehacer.
 
-Este paquete está preparado para el repositorio `Akordes`. La aplicación se construye con la ruta base `/Akordes/` y se publica automáticamente mediante `.github/workflows/deploy.yml`.
+Este paquete está preparado para el repositorio `Akordes-K-ancionero-Adonai`. La aplicación se construye con la ruta base `/Akordes-K-ancionero-Adonai/` y se publica automáticamente mediante `.github/workflows/deploy.yml`.
 
 El respaldo convertido se entrega aparte en `K-ancionero-Adonai-respaldo-convertido.json`. Después de abrir la aplicación, usa la opción **Importar respaldo** y selecciona ese archivo para cargar las 76 alabanzas y los 2 setlists.
 
@@ -25,7 +25,7 @@ La carpeta `dist` se sirve por HTTPS para que el service worker pueda instalarse
 
 ## Instalar en celular, tablet o computadora
 
-1. Usa el repositorio `Akordes` y sube el contenido de este ZIP a la rama `main`.
+1. Usa el repositorio `Akordes-K-ancionero-Adonai` y sube el contenido de este ZIP a la rama `main`.
 2. En GitHub abre **Settings → Pages** y selecciona **GitHub Actions** como fuente.
 3. Abre la dirección HTTPS de GitHub Pages en Chrome o Edge.
 4. En el menú del navegador elige **Instalar aplicación** o **Añadir a pantalla de inicio**.

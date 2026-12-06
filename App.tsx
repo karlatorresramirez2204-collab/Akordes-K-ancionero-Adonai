@@ -206,6 +206,23 @@ function createVersionId() {
   return `version-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function sanitizeLyricsText(value) {
+  let text = String(value ?? '').replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+  text = text
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\s*\/(?:p|div|li|tr)\s*>/gi, '\n')
+    .replace(/<\s*(?:p|div|li|tr)\b[^>]*>/gi, '')
+    .replace(/<\s*\/?span\b[^>]*>/gi, '')
+    .replace(/<[^>\n]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"');
+  return text.split('\n').map(line => line.replace(/^\s*\/\//, '').replace(/\/\/\s*$/, '')).join('\n');
+}
+
 function normalizeSongRecord(song) {
   if (!song || song.id == null) return null;
   const sourceVersions = Array.isArray(song.versions) && song.versions.length ? song.versions : [{ id: 'version-original', title: 'Original', key: song.key || 'C', rawText: song.rawText || '', voiceNotes: song.voiceNotes || '' }];
@@ -213,9 +230,9 @@ function normalizeSongRecord(song) {
     id: String(version.id || (index === 0 ? 'version-original' : createVersionId())),
     title: String(version.title || version.keyName || (index === 0 ? 'Original' : `Versión ${index + 1}`)),
     key: String(version.key || song.key || 'C').trim().toUpperCase(),
-    rawText: String(version.rawText ?? version.content ?? song.rawText ?? ''),
+    rawText: sanitizeLyricsText(version.rawText ?? version.content ?? song.rawText ?? ''),
     voiceNotes: String(version.voiceNotes ?? song.voiceNotes ?? ''),
-    instrumentTexts: normalizeInstrumentTexts(version.instrumentTexts, String(version.rawText ?? version.content ?? song.rawText ?? ''))
+    instrumentTexts: normalizeInstrumentTexts(version.instrumentTexts, sanitizeLyricsText(version.rawText ?? version.content ?? song.rawText ?? ''))
   }));
   const active = versions.find(version => version.id === song.activeVersionId) || versions[0];
   return { ...song, id: String(song.id), link: String(song.link || song.youtubeUrl || song.youtube || song.videoUrl || song.url || ''), key: active.key, rawText: active.rawText, voiceNotes: active.voiceNotes, activeVersionId: active.id, versions };
@@ -312,8 +329,17 @@ async function readSetlistPackage(file) {
 const SHARP_NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const FLAT_NOTES  = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
 
-function transposeToken(token, semitones) {
-  if (!token || semitones === 0) return token;
+function preferredNotationForKey(key) {
+  return String(key || '').includes('b') ? 'flat' : 'sharp';
+}
+
+function formatNoteName(note, notation = 'sharp') {
+  if (notation !== 'flat') return note;
+  return ({ 'C#': 'Db', 'D#': 'Eb', 'F#': 'Gb', 'G#': 'Ab', 'A#': 'Bb' })[note] || note;
+}
+
+function transposeToken(token, semitones, notation = 'sharp') {
+  if (!token) return token;
   const match = token.match(/^([A-G][#b]?)(.*)$/);
   if (!match) return token;
   let root = match[1], suffix = match[2], slashPart = '';
@@ -321,14 +347,14 @@ function transposeToken(token, semitones) {
   if (slashIndex !== -1) {
     const slashRoot = suffix.substring(slashIndex + 1);
     suffix = suffix.substring(0, slashIndex);
-    slashPart = '/' + transposeToken(slashRoot, semitones);
+    slashPart = '/' + transposeToken(slashRoot, semitones, notation);
   }
   let idx = SHARP_NOTES.indexOf(root);
   if (idx === -1) idx = FLAT_NOTES.indexOf(root);
   if (idx === -1) return token;
   let newIdx = (idx + semitones) % 12;
   if (newIdx < 0) newIdx += 12;
-  return SHARP_NOTES[newIdx] + suffix + slashPart;
+  return formatNoteName(SHARP_NOTES[newIdx], notation) + suffix + slashPart;
 }
 
 function isChordLine(line) {
@@ -346,9 +372,9 @@ function isChordLine(line) {
   return chordCount > 0 && chordCount / tokens.length >= 0.6;
 }
 
-function transposeLine(line, semitones) {
+function transposeLine(line, semitones, notation = 'sharp') {
   if (!line || semitones === 0) return line;
-  return line.replace(/\b([A-G][#b]?(?:m|maj|min|dim|aug|sus|add|[0-9])*(?:\/[A-G][#b]?)?)\b/g, (match) => transposeToken(match, semitones));
+  return line.replace(/\b([A-G][#b]?(?:m|maj|min|dim|aug|sus|add|[0-9])*(?:\/[A-G][#b]?)?)\b/g, (match) => transposeToken(match, semitones, notation));
 }
 
 const INSTRUMENT_OPTIONS = [
@@ -361,11 +387,16 @@ const INSTRUMENT_OPTIONS = [
 
 const INSTRUMENT_IDS = INSTRUMENT_OPTIONS.map(option => option.id);
 const KEY_OPTIONS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+const NOTATION_OPTIONS = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'sharp', label: 'Sostenidos (#)' },
+  { id: 'flat', label: 'Bemoles (b)' }
+];
 
 function normalizeInstrumentTexts(value, fallbackText = '') {
   const source = value && typeof value === 'object' ? value : {};
   return INSTRUMENT_IDS.reduce((result, instrument) => {
-    result[instrument] = String(source[instrument] ?? (instrument === 'guitarra' ? fallbackText : ''));
+    result[instrument] = sanitizeLyricsText(source[instrument] ?? (instrument === 'guitarra' ? fallbackText : ''));
     return result;
   }, {});
 }
@@ -388,11 +419,28 @@ function chordRootsLine(line) {
   return line.replace(/\b([A-G][#b]?(?:m|maj|min|dim|aug|sus|add|[0-9])*(?:\/[A-G][#b]?)?)\b/g, (_, chord) => chord.split('/')[0].match(/^[A-G][#b]?/)?.[0] || chord);
 }
 
-function instrumentChordLine(line, instrument) {
-  if (instrument === 'trompeta') return transposeLine(line, 2);
+function instrumentChordLine(line, instrument, notation = 'sharp') {
+  if (instrument === 'trompeta') return transposeLine(line, 2, notation);
   if (instrument === 'bajo') return chordRootsLine(line);
   if (instrument === 'bateria') return 'Ritmo / entrada de batería';
-  return line;
+  return line.replace(/\b([A-G][#b]?(?:m|maj|min|dim|aug|sus|add|[0-9])*(?:\/[A-G][#b]?)?)\b/g, match => transposeToken(match, 0, notation));
+}
+
+function plainTextFromClipboard(event) {
+  const clipboard = event.clipboardData;
+  if (!clipboard) return '';
+  const text = clipboard.getData('text/plain') || clipboard.getData('text') || clipboard.getData('text/html') || '';
+  return sanitizeLyricsText(text);
+}
+
+const EDITOR_CHORD_PATTERN = /([A-G][#b]?(?:m|maj|min|dim|aug|sus|add|[0-9])*(?:\/[A-G][#b]?)?)/g;
+
+function renderEditorLine(line, lineIndex, showChordColors) {
+  if (!showChordColors || !isChordLine(line)) return line;
+  return line.split(EDITOR_CHORD_PATTERN).map((part, index) => {
+    const isChord = index % 2 === 1 && part;
+    return isChord ? <span key={`${lineIndex}-${index}`} className="text-red-600 font-extrabold">{part}</span> : <React.Fragment key={`${lineIndex}-${index}`}>{part}</React.Fragment>;
+  });
 }
 
 // ==========================================
@@ -441,6 +489,10 @@ export default function App() {
 
   useEffect(() => { localStorage.setItem('kancionero_theme', theme); }, [theme]);
   useEffect(() => { writeLocalStorage('kancionero_songs', songs); }, [songs]);
+  useEffect(() => {
+    const cleanedSongs = normalizeSongList(songs);
+    if (JSON.stringify(cleanedSongs) !== JSON.stringify(songs)) setSongs(cleanedSongs);
+  }, [songs]);
   useEffect(() => { writeLocalStorage('kancionero_setlists', setlists); }, [setlists]);
   useEffect(() => { writeLocalStorage('kancionero_events', events); }, [events]);
   useEffect(() => { writeLocalStorage('kancionero_playlist', playlistIds); }, [playlistIds]);
@@ -1175,22 +1227,31 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
   const [viewMode, setViewMode] = useState('voces');
   const [instrument, setInstrument] = useState('guitarra');
   const [semitones, setSemitones] = useState(0);
+  const [notationMode, setNotationMode] = useState('auto');
   const [hideControls, setHideControls] = useState(false);
   const [isRemixDrawerOpen, setIsRemixDrawerOpen] = useState(false);
+  const [repeatMode, setRepeatMode] = useState('all');
   const [remixSearch, setRemixSearch] = useState('');
   const scrollRef = useRef(null);
   const sectionRefs = useRef({});
   const speedRef = useRef(speedMultiplier);
   const isPlayingRef = useRef(isPlaying);
+  const repeatModeRef = useRef(repeatMode);
+  const currentIndexRef = useRef(currentIndex);
   const scrollAccumulatorRef = useRef(0);
 
   useEffect(() => { speedRef.current = speedMultiplier; }, [speedMultiplier]);
   useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
+  useEffect(() => { repeatModeRef.current = repeatMode; }, [repeatMode]);
+  useEffect(() => { currentIndexRef.current = currentIndex; }, [currentIndex]);
 
   const allSetlistItems = [...(setlist?.alabanza?.map(i => ({ ...i, section: 'Alabanza' })) || []), ...(setlist?.adoracion?.map(i => ({ ...i, section: 'Adoración' })) || [])];
   const currentItem = allSetlistItems[currentIndex];
   const currentSong = songs.find(s => s.id === currentItem?.songId);
   const currentVersion = getSongVersion(currentSong, currentItem?.versionId);
+  const renderedSetlistItems = repeatMode === 'one'
+    ? allSetlistItems.filter((_, index) => index === currentIndex)
+    : allSetlistItems;
 
   useEffect(() => { setSemitones(0); scrollAccumulatorRef.current = 0; if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [currentIndex]);
 
@@ -1206,12 +1267,24 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
           scrollRef.current.scrollTop += wholePixels;
           scrollAccumulatorRef.current -= wholePixels;
         }
+        const atEnd = scrollRef.current.scrollTop + scrollRef.current.clientHeight >= scrollRef.current.scrollHeight - 12;
+        if (atEnd) {
+          if (repeatModeRef.current === 'one') {
+            scrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (currentIndexRef.current < allSetlistItems.length - 1) {
+            const nextIndex = currentIndexRef.current + 1;
+            setCurrentIndex(nextIndex);
+            setTimeout(() => sectionRefs.current[nextIndex]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+          } else {
+            setIsPlaying(false);
+          }
+        }
       }
       animId = requestAnimationFrame(scrollLoop);
     };
     animId = requestAnimationFrame(scrollLoop);
     return () => cancelAnimationFrame(animId);
-  }, []);
+  }, [allSetlistItems.length]);
 
   if (!currentSong) return (
     <div className={`fixed inset-0 z-[100] flex flex-col items-center justify-center p-6 text-center h-screen h-[100svh] h-[100dvh] w-screen ${isLight ? 'bg-slate-100 text-slate-900' : 'bg-[#09090b] text-white'}`}>
@@ -1221,6 +1294,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
   );
 
   const baseKey = currentItem?.tone || currentVersion?.key || currentSong.key || 'C';
+  const notation = notationMode === 'auto' ? preferredNotationForKey(baseKey) : notationMode;
   const instrumentText = currentVersion?.instrumentTexts?.[instrument]?.trim() || currentVersion?.rawText || '';
   const lines = instrumentText ? instrumentText.split('\n') : [];
   const adjustSpeed = (delta) => setSpeedMultiplier(prev => Math.min(5.0, Math.max(0.2, Math.round((prev + delta) * 10) / 10)));
@@ -1234,7 +1308,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
             <div className="flex items-center gap-1.5">
               <span className="text-[10px] sm:text-xs bg-amber-500 text-zinc-950 font-extrabold px-1.5 py-0.5 rounded shrink-0">#{currentIndex + 1}</span>
               <h2 className={`text-sm sm:text-lg font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{currentSong.title}</h2>
-            <span className={`text-[11px] sm:text-xs font-mono font-bold px-2 py-0.5 rounded border shrink-0 ${isLight ? 'bg-red-50 text-red-600 border-red-200' : 'bg-zinc-900 text-amber-400 border-zinc-700'}`}>{currentVersion?.title || 'Original'} · {transposeToken(currentItem.tone || currentVersion?.key || currentSong.key || 'C', semitones)}</span>
+              <span className={`text-[11px] sm:text-xs font-mono font-bold px-2 py-0.5 rounded border shrink-0 ${isLight ? 'bg-red-50 text-red-600 border-red-200' : 'bg-zinc-900 text-amber-400 border-zinc-700'}`}>{currentVersion?.title || 'Original'} · {transposeToken(currentItem.tone || currentVersion?.key || currentSong.key || 'C', semitones, notation)}</span>
             </div>
           </div>
         </div>
@@ -1244,6 +1318,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
             <button onClick={() => setViewMode('musicos')} className={`px-2 sm:px-3 py-1.5 rounded-lg font-bold transition ${viewMode === 'musicos' ? 'bg-amber-500 text-zinc-950' : isLight ? 'text-slate-600 hover:text-slate-900' : 'text-zinc-400 hover:text-white'}`}>Con Acordes</button>
           </div>
           <button onClick={() => setIsRemixDrawerOpen(true)} className="bg-amber-500/20 hover:bg-amber-500 text-amber-600 dark:text-amber-300 hover:text-zinc-950 border border-amber-500/40 font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs flex items-center gap-1 shadow transition"><Zap className="w-4 h-4 fill-amber-500" /><span className="hidden xs:inline sm:inline">Remix</span></button>
+          <button onClick={() => { setRepeatMode(mode => mode === 'one' ? 'all' : 'one'); setTimeout(() => scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' }), 0); }} title={repeatMode === 'one' ? 'Repetir solo esta alabanza' : 'Reproducir todo el repertorio'} className={`border font-extrabold px-2.5 sm:px-3 py-1.5 rounded-xl text-xs flex items-center gap-1 shadow transition ${repeatMode === 'one' ? 'bg-emerald-500 text-zinc-950 border-emerald-500' : isLight ? 'bg-white text-slate-700 border-slate-300' : 'bg-zinc-900 text-zinc-300 border-zinc-800'}`}><Repeat className="w-4 h-4" /><span className="hidden sm:inline">{repeatMode === 'one' ? 'Una canción' : 'Todo'}</span></button>
           {onToggleTheme && (<button onClick={onToggleTheme} className={`p-2 rounded-xl border ${isLight ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300' : 'bg-zinc-900 hover:bg-zinc-800 text-amber-400 border-zinc-800'}`}>{isLight ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}</button>)}
           {onEditSong && (<button title="Editar letra y acordes" onClick={() => onEditSong(currentSong)} className={`p-2 rounded-xl border ${isLight ? 'bg-white hover:bg-slate-100 text-amber-600 border-slate-300' : 'bg-zinc-900 hover:bg-zinc-800 text-amber-400 border-zinc-800'}`}><Edit3 className="w-4 h-4" /></button>)}
           <button title="Pantalla completa del navegador" onClick={() => { if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => {}); }} className={`p-2 rounded-xl border ${isLight ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border-zinc-800'}`}><Maximize2 className="w-4 h-4" /></button>
@@ -1264,8 +1339,11 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
               <select aria-label="Instrumento" value={instrument} onChange={(e) => setInstrument(e.target.value)} className={`max-w-[145px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
                 {INSTRUMENT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
-              <select aria-label="Tono de visualización" value={transposeToken(baseKey, semitones).replace(/m|maj|min|dim|aug|sus|add|[0-9]/gi, '')} onChange={(e) => setSemitones(semitonesBetween(baseKey, e.target.value))} className={`max-w-[72px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
+              <select aria-label="Tono de visualización" value={transposeToken(baseKey, semitones, notation).replace(/m|maj|min|dim|aug|sus|add|[0-9]/gi, '')} onChange={(e) => setSemitones(semitonesBetween(baseKey, e.target.value))} className={`max-w-[72px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
                 {KEY_OPTIONS.map(keyOption => <option key={keyOption} value={keyOption}>{keyOption}</option>)}
+              </select>
+              <select aria-label="Forma de escribir los acordes" value={notationMode} onChange={(e) => setNotationMode(e.target.value)} className={`max-w-[130px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
+                {NOTATION_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
               <span className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>Tono:</span>
               <button onClick={() => setSemitones(s => s - 1)} className={`w-7 h-7 border rounded-lg font-extrabold ${isLight ? 'bg-white hover:bg-slate-50 border-slate-300 text-red-600' : 'bg-zinc-950 hover:bg-zinc-800 border-zinc-800 text-amber-400'}`}>-1</button>
@@ -1280,7 +1358,8 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
 
       <div ref={scrollRef} className={`flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-10 md:px-20 py-4 pb-28 transition-colors ${isLight ? 'bg-white' : 'bg-[#09090b]'}`}>
         <div className="max-w-4xl mx-auto space-y-10 break-words">
-          {allSetlistItems.map((item, itemIndex) => {
+          {renderedSetlistItems.map((item) => {
+            const itemIndex = allSetlistItems.indexOf(item);
             const song = songs.find(s => s.id === item.songId);
             if (!song) return null;
             const version = getSongVersion(song, item.versionId);
@@ -1299,8 +1378,8 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
                   if (viewMode === 'voces' && isChord) return null;
                   if (isHeader) return (<div key={lineIndex} className={`font-extrabold mt-6 mb-1.5 text-xs sm:text-sm tracking-widest uppercase border-b pb-0.5 ${isLight ? 'text-slate-500 border-slate-200' : 'text-amber-400 border-amber-500/20'}`}>{line}</div>);
                   if (isChord && viewMode === 'musicos') {
-                    const displayedLine = instrumentChordLine(line, instrument);
-                    const adjustedLine = instrument === 'trompeta' ? displayedLine : transposeLine(displayedLine, semitones);
+                    const displayedLine = instrumentChordLine(line, instrument, notation);
+                    const adjustedLine = instrument === 'trompeta' ? displayedLine : transposeLine(displayedLine, semitones, notation);
                     return (<div key={lineIndex} style={{ fontSize: `${Math.max(10, Math.round(fontSize * 0.85))}px` }} className={`font-mono font-extrabold leading-tight whitespace-pre-wrap break-words tracking-tight pt-1 ${isLight ? 'text-red-600' : 'text-amber-400'}`}>{adjustedLine}</div>);
                   }
                   return (<div key={lineIndex} className={`font-mono font-semibold leading-snug whitespace-pre-wrap break-words ${isLight ? 'text-slate-900' : 'text-white'}`}>{line}</div>);
@@ -1514,8 +1593,11 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   const [audioFileName, setAudioFileName] = useState(song?.audioFileName || '');
   const [audioPreviewUrl, setAudioPreviewUrl] = useState(null);
   const [removeExistingAudio, setRemoveExistingAudio] = useState(false);
+  const [editorFontSize, setEditorFontSize] = useState(5);
+  const [showChordColors, setShowChordColors] = useState(true);
   const previewUrlRef = useRef(null);
   const audioPickerRef = useRef(null);
+  const editorOverlayRef = useRef(null);
 
   const resetTextHistory = (value) => { setTextHistory([value]); setTextHistoryIndex(0); };
   const updateEditorText = (value) => {
@@ -1523,6 +1605,19 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
     setInstrumentTexts(previous => ({ ...previous, [editorInstrument]: value, ...(editorInstrument === 'guitarra' ? { guitarra: value } : {}) }));
     const nextHistory = [...textHistory.slice(0, textHistoryIndex + 1), value].slice(-50);
     setTextHistory(nextHistory); setTextHistoryIndex(nextHistory.length - 1);
+  };
+  const handleLyricsPaste = (event) => {
+    const pastedText = plainTextFromClipboard(event);
+    if (!pastedText) return;
+    event.preventDefault();
+    const textarea = event.currentTarget;
+    const start = textarea.selectionStart ?? rawText.length;
+    const end = textarea.selectionEnd ?? start;
+    updateEditorText(`${rawText.slice(0, start)}${pastedText}${rawText.slice(end)}`);
+    requestAnimationFrame(() => {
+      const nextPosition = start + pastedText.length;
+      textarea.setSelectionRange(nextPosition, nextPosition);
+    });
   };
   const changeEditorInstrument = (nextInstrument) => {
     const committed = commitCurrentVersion();
@@ -1635,6 +1730,11 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5 shrink-0">
                 <span className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>Texto editable por instrumento:</span>
                 <div className="flex items-center gap-1.5">
+                  <span className={`text-[11px] ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>Courier</span>
+                  <button type="button" onClick={() => setEditorFontSize(size => Math.max(5, size - 1))} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>A-</button>
+                  <span className={`w-5 text-center text-[11px] font-mono font-bold ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>{editorFontSize}</span>
+                  <button type="button" onClick={() => setEditorFontSize(size => Math.min(32, size + 1))} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>A+</button>
+                  <button type="button" onClick={() => setShowChordColors(value => !value)} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${showChordColors ? 'bg-red-100 border-red-300 text-red-700' : isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>🔴 Acordes</button>
                   <select aria-label="Instrumento que se está editando" value={editorInstrument} onChange={(e) => changeEditorInstrument(e.target.value)} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>
                     {INSTRUMENT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
                   </select>
@@ -1642,8 +1742,13 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
                   <button type="button" onClick={redoEditorText} disabled={textHistoryIndex >= textHistory.length - 1} className={`border rounded-lg px-2 py-1.5 text-[11px] font-bold disabled:opacity-35 ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-900 border-zinc-700 text-zinc-200'}`}>↷ Rehacer</button>
                 </div>
               </div>
-              <p className={`text-[11px] mb-1.5 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>Edita aquí los acordes de {INSTRUMENT_OPTIONS.find(option => option.id === editorInstrument)?.label}. La versión de guitarra se conserva como texto base.</p>
-              <textarea placeholder={`[VERSO 1]\nG                        C\nTe amo Dios, Tu misericordia nunca falla...`} value={rawText} onChange={(e) => updateEditorText(e.target.value)} className={`flex-1 w-full min-h-[45dvh] border rounded-xl p-3 sm:p-4 font-mono text-sm sm:text-base focus:outline-none focus:ring-2 focus:ring-amber-500 leading-relaxed resize-none ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-zinc-900/90 border-zinc-800 text-zinc-100'}`} />
+              <p className={`text-[11px] mb-1.5 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>Pega con el botón derecho o Ctrl+V: se toma el texto plano del PDF/Word y se conservan sus espacios y saltos de línea. Si el PDF ya perdió la posición de los acordes al copiar, ningún navegador puede reconstruirla automáticamente; en ese caso usa el PDF con selección de texto o corrige aquí con Courier.</p>
+              <div className={`relative flex-1 min-h-[45dvh] border rounded-xl overflow-hidden focus-within:ring-2 focus-within:ring-amber-500 ${isLight ? 'bg-white border-slate-300' : 'bg-zinc-900/90 border-zinc-800'}`}>
+                <div ref={editorOverlayRef} aria-hidden="true" className={`absolute inset-0 z-0 overflow-hidden pointer-events-none p-3 sm:p-4 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'text-slate-900' : 'text-zinc-100'}`} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt` }}>
+                  {rawText ? rawText.split('\n').map((line, index) => <React.Fragment key={index}>{renderEditorLine(line, index, showChordColors)}{index < rawText.split('\n').length - 1 ? '\n' : ''}</React.Fragment>) : <span className={isLight ? 'text-slate-400' : 'text-zinc-500'}>{`[VERSO 1]\nG                        C\nTe amo Dios, Tu misericordia nunca falla...`}</span>}
+                </div>
+                <textarea onScroll={(e) => { if (editorOverlayRef.current) editorOverlayRef.current.scrollTop = e.currentTarget.scrollTop; }} onPaste={handleLyricsPaste} placeholder="" value={rawText} onChange={(e) => updateEditorText(e.target.value)} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt` }} className={`relative z-10 block w-full h-full min-h-[45dvh] p-3 sm:p-4 bg-transparent focus:outline-none leading-relaxed resize-none ${isLight ? 'text-transparent caret-slate-900 selection:bg-amber-200/60' : 'text-transparent caret-white selection:bg-amber-500/40'}`} />
+              </div>
             </div>
           )}
           {editorTab === 'preview' && (
