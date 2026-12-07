@@ -434,7 +434,8 @@ const INSTRUMENT_OPTIONS = [
 ];
 
 const INSTRUMENT_IDS = INSTRUMENT_OPTIONS.map(option => option.id);
-const KEY_OPTIONS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+const KEY_ROOT_OPTIONS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+const KEY_OPTIONS = [...KEY_ROOT_OPTIONS, ...KEY_ROOT_OPTIONS.map(key => `${key}m` )];
 const NOTATION_OPTIONS = [
   { id: 'auto', label: 'Auto' },
   { id: 'sharp', label: 'Sostenidos (#)' },
@@ -454,6 +455,18 @@ function keyToIndex(key) {
   let index = SHARP_NOTES.indexOf(clean);
   if (index === -1) index = FLAT_NOTES.indexOf(clean);
   return index === -1 ? 0 : index;
+}
+
+function keyQuality(key) {
+  return /m(?:aj|min|in)?$/i.test(String(key || '').trim()) ? 'minor' : 'major';
+}
+
+function formatTransposedKey(baseKey, semitones, notation = 'sharp', quality = 'auto') {
+  const original = normalizeToneInput(baseKey || 'C');
+  const root = original.match(/^[A-G][#b]?/)?.[0] || 'C';
+  const originalQuality = keyQuality(original);
+  const targetRoot = formatNoteName(SHARP_NOTES[(keyToIndex(root) + semitones + 120) % 12], notation);
+  return `${targetRoot}${(quality === 'auto' ? originalQuality : quality) === 'minor' ? 'm' : ''}`;
 }
 
 function semitonesBetween(fromKey, toKey) {
@@ -1357,6 +1370,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
   const [viewMode, setViewMode] = useState('voces');
   const [instrument, setInstrument] = useState('guitarra');
   const [semitones, setSemitones] = useState(0);
+  const [targetQuality, setTargetQuality] = useState('auto');
   const [notationMode, setNotationMode] = useState('auto');
   const [hideControls, setHideControls] = useState(false);
   const [isRemixDrawerOpen, setIsRemixDrawerOpen] = useState(false);
@@ -1383,7 +1397,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
     ? allSetlistItems.filter((_, index) => index === currentIndex)
     : allSetlistItems;
 
-  useEffect(() => { setSemitones(0); scrollAccumulatorRef.current = 0; if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [currentIndex]);
+  useEffect(() => { setSemitones(0); setTargetQuality('auto'); scrollAccumulatorRef.current = 0; if (scrollRef.current) scrollRef.current.scrollTop = 0; }, [currentIndex]);
 
   useEffect(() => {
     let animId; let lastTime = performance.now();
@@ -1425,6 +1439,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
 
   const baseKey = currentItem?.tone || currentVersion?.key || currentSong.key || 'C';
   const notation = notationMode === 'auto' ? preferredNotationForKey(baseKey) : notationMode;
+  const displayedKey = formatTransposedKey(baseKey, semitones, notation, targetQuality);
   const instrumentText = currentVersion?.instrumentTexts?.[instrument]?.trim() || currentVersion?.rawText || '';
   const lines = instrumentText ? instrumentText.split('\n') : [];
   const adjustSpeed = (delta) => setSpeedMultiplier(prev => Math.min(5.0, Math.max(0.2, Math.round((prev + delta) * 10) / 10)));
@@ -1438,7 +1453,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
             <div className="flex items-center gap-1.5">
               <span className="text-[10px] sm:text-xs bg-amber-500 text-zinc-950 font-extrabold px-1.5 py-0.5 rounded shrink-0">#{currentIndex + 1}</span>
               <h2 className={`text-sm sm:text-lg font-extrabold truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>{currentSong.title}</h2>
-              <span className={`text-[11px] sm:text-xs font-mono font-bold px-2 py-0.5 rounded border shrink-0 ${isLight ? 'bg-red-50 text-red-600 border-red-200' : 'bg-zinc-900 text-amber-400 border-zinc-700'}`}>{currentVersion?.title || 'Original'} · {transposeToken(currentItem.tone || currentVersion?.key || currentSong.key || 'C', semitones, notation)}</span>
+              <span className={`text-[11px] sm:text-xs font-mono font-bold px-2 py-0.5 rounded border shrink-0 ${isLight ? 'bg-red-50 text-red-600 border-red-200' : 'bg-zinc-900 text-amber-400 border-zinc-700'}`}>{currentVersion?.title || 'Original'} · {displayedKey}</span>
             </div>
           </div>
         </div>
@@ -1469,7 +1484,7 @@ function StageTeleprompterTab({ setlist, songs, initialIndex, onEditSong, onRemi
               <select aria-label="Instrumento" value={instrument} onChange={(e) => setInstrument(e.target.value)} className={`max-w-[145px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
                 {INSTRUMENT_OPTIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
-              <select aria-label="Tono de visualización" value={transposeToken(baseKey, semitones, notation).replace(/m|maj|min|dim|aug|sus|add|[0-9]/gi, '')} onChange={(e) => setSemitones(semitonesBetween(baseKey, e.target.value))} className={`max-w-[72px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
+              <select aria-label="Tono de visualización" value={displayedKey} onChange={(e) => { setSemitones(semitonesBetween(baseKey, e.target.value)); setTargetQuality(keyQuality(e.target.value)); }} className={`max-w-[84px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
                 {KEY_OPTIONS.map(keyOption => <option key={keyOption} value={keyOption}>{keyOption}</option>)}
               </select>
               <select aria-label="Forma de escribir los acordes" value={notationMode} onChange={(e) => setNotationMode(e.target.value)} className={`max-w-[130px] border rounded-xl px-2 py-1.5 text-[11px] sm:text-xs font-bold ${isLight ? 'bg-white border-slate-300 text-slate-800' : 'bg-zinc-950 border-zinc-700 text-zinc-200'}`}>
@@ -1734,15 +1749,6 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   const editorOverlayRef = useRef(null);
   const editorSelectionRef = useRef({ start: 0, end: 0 });
   const richEditorRef = useRef(null);
-    useEffect(() => {
-    if (richEditorRef.current) {
-      const targetHtml = formattedHtml || createEditorHtml(rawText, chordColor);
-      if (richEditorRef.current.innerHTML !== targetHtml) {
-        richEditorRef.current.innerHTML = targetHtml;
-      }
-    }
-  }, [formattedHtml, editorTab]);
-
 
   const resetTextHistory = (value) => { setTextHistory([value]); setTextHistoryIndex(0); };
   const updateEditorText = (value) => {
@@ -1769,9 +1775,10 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
     richEditorRef.current?.focus();
     if (color === 'clear') document.execCommand('removeFormat');
     else document.execCommand('foreColor', false, colorValue);
-       if (richEditorRef.current) {
-      setFormattedHtml(richEditorRef.current.innerHTML);
-      updateEditorText(richEditorRef.current.innerText);
+    if (richEditorRef.current) {
+      const html = richEditorRef.current.innerHTML;
+      setFormattedHtml(html);
+      updateEditorText(richEditorRef.current.innerText || '');
     }
     setChordColor(color);
     setShowChordColors(true);
@@ -1779,9 +1786,14 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   const handleRichEditorInput = (event) => {
     const html = event.currentTarget.innerHTML;
     setFormattedHtml(html);
-    updateEditorText(event.currentTarget.innerText);
+    updateEditorText(event.currentTarget.innerText || '');
   };
-
+  useEffect(() => {
+    if (richEditorRef.current) {
+      const targetHtml = formattedHtml || createEditorHtml(rawText, chordColor);
+      if (richEditorRef.current.innerHTML !== targetHtml) richEditorRef.current.innerHTML = targetHtml;
+    }
+  }, [formattedHtml, editorTab]);
   const changeEditorInstrument = (nextInstrument) => {
     const committed = commitCurrentVersion();
     const nextVersion = committed.find(version => version.id === selectedVersionId) || committed[0];
@@ -1791,7 +1803,7 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   };
   const undoEditorText = () => { if (textHistoryIndex <= 0) return; const nextIndex = textHistoryIndex - 1; const value = textHistory[nextIndex]; setTextHistoryIndex(nextIndex); setRawText(value); setInstrumentTexts(previous => ({ ...previous, [editorInstrument]: value })); };
   const redoEditorText = () => { if (textHistoryIndex >= textHistory.length - 1) return; const nextIndex = textHistoryIndex + 1; const value = textHistory[nextIndex]; setTextHistoryIndex(nextIndex); setRawText(value); setInstrumentTexts(previous => ({ ...previous, [editorInstrument]: value })); };
-  const commitCurrentVersion = (nextVersions = versions) => nextVersions.map(version => version.id === selectedVersionId ? { ...version, title: versionTitle.trim() || 'Original', key: normalizeToneInput(key) || 'C', rawText: editorInstrument === 'guitarra' ? rawText : (instrumentTexts.guitarra || version.rawText || rawText), voiceNotes, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, [editorInstrument]: rawText }, rawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml: formattedHtml } : version);
+  const commitCurrentVersion = (nextVersions = versions) => nextVersions.map(version => version.id === selectedVersionId ? { ...version, title: versionTitle.trim() || 'Original', key: normalizeToneInput(key) || 'C', rawText: editorInstrument === 'guitarra' ? rawText : (instrumentTexts.guitarra || version.rawText || rawText), voiceNotes, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, [editorInstrument]: rawText }, rawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml } : version);
   const selectVersion = (versionId) => {
     const committed = commitCurrentVersion();
     const next = committed.find(version => version.id === versionId) || committed[0];
@@ -1808,7 +1820,7 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
   };
   const addVersion = () => {
     const committed = commitCurrentVersion();
-    const next = { id: createVersionId(), title: `Versión ${committed.length + 1}`, key: normalizeToneInput(key) || 'C', rawText, voiceNotes, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, [editorInstrument]: rawText }, rawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml: sanitizeRichEditorHtml(formattedHtml) };
+    const next = { id: createVersionId(), title: `Versión ${committed.length + 1}`, key: normalizeToneInput(key) || 'C', rawText, voiceNotes, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, [editorInstrument]: rawText }, rawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml };
     setVersions([...committed, next]);
     setSelectedVersionId(next.id);
     setVersionTitle(next.title);
@@ -1849,7 +1861,7 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
     }
     else if (removeExistingAudio && song?.id) { await deleteSongAudioFile(song.id).catch(() => {}); hasAudioFile = false; }
     const finalRawText = (instrumentTexts.guitarra || (editorInstrument === 'guitarra' ? rawText : '')).trim() || `[LETRA PENDIENTE]\nPista de audio: ${audioFileName || 'MP3 cargado'}`;
-    const committedVersions = commitCurrentVersion().map(version => version.id === selectedVersionId ? { ...version, rawText: finalRawText, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, guitarra: finalRawText, [editorInstrument]: rawText }, finalRawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml: sanitizeRichEditorHtml(formattedHtml || createEditorHtml(finalRawText, chordColor)) } : version);
+    const committedVersions = commitCurrentVersion().map(version => version.id === selectedVersionId ? { ...version, rawText: finalRawText, instrumentTexts: normalizeInstrumentTexts({ ...instrumentTexts, guitarra: finalRawText, [editorInstrument]: rawText }, finalRawText), chordColors: normalizeChordColors(manualChordColors), formattedHtml } : version);
     onSave({ id: songId, title: title.trim(), artist: artist.trim(), key: normalizeToneInput(key) || 'C', link: link.trim(), hasAudioFile, audioFileName: hasAudioFile ? audioFileName : '', rawText: finalRawText, voiceNotes: voiceNotes.trim(), activeVersionId: selectedVersionId, versions: committedVersions, tags: song?.tags || ['General'] });
   };
 
@@ -1910,8 +1922,7 @@ function SongEditorModal({ song, onSave, onClose, theme }) {
                 </div>
               </div>
               <p className={`text-[11px] mb-1.5 ${isLight ? 'text-amber-700' : 'text-amber-400'}`}>Pega con el botón derecho o Ctrl+V: se toma el texto plano del PDF/Word y se conservan sus espacios y saltos de línea. Si el PDF ya perdió la posición de los acordes al copiar, ningún navegador puede reconstruirla automáticamente; en ese caso usa el PDF con selección de texto o corrige aquí con Courier.</p>
-              <div ref={richEditorRef} contentEditable suppressContentEditableWarning spellCheck="false" onFocus={() => setIsEditorFocused(true)} onBlur={() => setIsEditorFocused(false)} onInput={handleRichEditorInput} onPaste={(event) => { event.preventDefault(); const text = event.clipboardData?.getData('text/plain') || ''; document.execCommand('insertText', false, sanitizeLyricsText(text)); }}  className={`flex-1 w-full min-h-[45dvh] overflow-y-auto border rounded-xl p-3 sm:p-4 focus:outline-none focus:ring-2 focus:ring-amber-500 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-zinc-900/90 border-zinc-800 text-zinc-100'}`} style={{color: isLight ? '#0f172a' : '#f4f4f5', 
- fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt`, lineHeight: 1.625, tabSize: 4 }} />
+              <div ref={richEditorRef} contentEditable suppressContentEditableWarning spellCheck="false" onFocus={() => setIsEditorFocused(true)} onBlur={() => setIsEditorFocused(false)} onInput={handleRichEditorInput} onPaste={(event) => { event.preventDefault(); const text = event.clipboardData?.getData('text/plain') || ''; document.execCommand('insertText', false, sanitizeLyricsText(text)); }} className={`flex-1 w-full min-h-[45dvh] overflow-y-auto border rounded-xl p-3 sm:p-4 focus:outline-none focus:ring-2 focus:ring-amber-500 whitespace-pre-wrap break-words leading-relaxed ${isLight ? 'bg-white border-slate-300 text-slate-900' : 'bg-zinc-900/90 border-zinc-800 text-zinc-100'}`} style={{ fontFamily: '"Courier New", Courier, monospace', fontSize: `${editorFontSize}pt`, lineHeight: 1.625, tabSize: 4, color: isLight ? '#0f172a' : '#f4f4f5' }} />
             </div>
           )}
           {editorTab === 'preview' && (
